@@ -87,7 +87,7 @@ def summarize(transcript):
     c = anthropic.Anthropic(); model = env("CLAUDE_MODEL", "claude-sonnet-5-5")
     def ask(p, txt, n=4000):
         r = c.messages.create(model=model, max_tokens=n, messages=[{"role": "user", "content": p + "\n\n" + txt}])
-        return r.content[0].text
+        return next(b.text for b in r.content if getattr(b, "type", "") == "text")
     if len(transcript) > 200_000:                   # très longue réunion : résumés partiels d'abord
         parts = [transcript[i:i + 100_000] for i in range(0, len(transcript), 100_000)]
         transcript = "\n\n".join(ask("Résume fidèlement cette partie de réunion (décisions, actions avec responsable, sujets) en gardant les pseudos :", p, 3000) for p in parts)
