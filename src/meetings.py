@@ -62,11 +62,11 @@ def process(folder):
     for f in tracks:
         p = os.path.join(tmp, f["id"] + ".aac")
         open(p, "wb").write(drive.download(f["id"]))
-        w = os.path.join(tmp, f["id"] + ".wav")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", p, "-ac", "1", "-ar", "16000", w], check=True)
+        w = p   # faster-whisper lit directement l'AAC (pas besoin de ffmpeg)
+        pass
         who = pseudo(f["name"]); log("transcription", who)
         lines += [(t, who, txt) for t, txt in transcribe(w)]
-        os.remove(p); os.remove(w)
+        os.remove(p)
     lines.sort(key=lambda x: x[0])
     merged = []
     for t, who, txt in lines:                       # regroupe les phrases consécutives d'une même personne
