@@ -77,12 +77,17 @@ def process(folder):
     transcript = "\n".join(f"[{int(t//3600)}:{int(t%3600//60):02d}] {w}: {x}" for t, w, x, _ in merged)
     return start or dt.datetime.fromisoformat(folder["createdTime"].replace("Z", "")), sorted({pseudo(f["name"]) for f in tracks}), transcript
 
-PROMPT = """Voici la transcription automatique (Whisper, donc avec des erreurs possibles) d'une réunion de l'association d'airsoft PKP sur Discord.
-Rédige le compte rendu en français, concis, au format JSON strict :
-{"resume": "5 à 8 lignes", "decisions": ["..."], "actions": [{"qui": "pseudo", "quoi": "...", "quand": "si cité sinon vide"}], "sujets_reportes": ["points abordés sans conclusion"]}
-N'invente rien : si un point est incertain, écris-le comme tel. Pas de texte hors JSON."""
+PROMPT = """Voici la transcription automatique (Whisper, donc avec des erreurs possibles) d'une réunion de l'association d'airsoft PKP sur Discord. Les pseudos sont ceux de Discord.
+Rédige le compte rendu en français, au format JSON strict :
+{"resume": "...", "decisions": ["..."], "actions": [{"qui": "pseudo", "quoi": "...", "quand": "si cité sinon vide"}], "sujets_reportes": ["..."], "doutes": ["..."]}
+Règles :
+- Ne garde QUE ce qui concerne l'association et son AG : organisation, dates, terrain, matériel, assurance, finances, événements, membres, décisions à prendre. IGNORE totalement les discussions personnelles, la vie privée, les blagues et les hors-sujets.
+- Style court et direct, comme les comptes rendus précédents (lignes brèves, faits). Résumé : 3 à 6 lignes maximum.
+- N'invente rien.
+- "doutes" : UNIQUEMENT si un point important pour l'association est réellement incertain (mal compris, contradictoire, date ou pseudo flou). Sinon laisse la liste VIDE []. Formule chaque doute en une question courte.
+Pas de texte hors JSON."""
 
-def summarize(transcript):
+def summarize(transcript, style=""):
     import anthropic
     c = anthropic.Anthropic(); model = env("CLAUDE_MODEL", "claude-sonnet-5-5")
     def ask(p, txt, n=4000):
@@ -91,9 +96,9 @@ def summarize(transcript):
     if len(transcript) > 200_000:                   # très longue réunion : résumés partiels d'abord
         parts = [transcript[i:i + 100_000] for i in range(0, len(transcript), 100_000)]
         transcript = "\n\n".join(ask("Résume fidèlement cette partie de réunion (décisions, actions avec responsable, sujets) en gardant les pseudos :", p, 3000) for p in parts)
-    raw = ask(PROMPT, transcript)
+    raw = ask(PROMPT + (("\n\nExemples du style des comptes rendus précédents (à imiter pour la forme, le contenu est différent) :\n" + style) if style else ""), transcript)
     m = re.search(r"\{.*\}", raw, re.S)
-    return json.loads(m.group(0)) if m else {"resume": raw, "decisions": [], "actions": [], "sujets_reportes": []}
+    return json.loads(m.group(0)) if m else {"resume": raw, "decisions": [], "actions": [], "sujets_reportes": [], "doutes": []}
 
 def nh(): return {"Authorization": "Bearer " + env("NOTION_TOKEN"), "Notion-Version": "2022-06-28", "Content-Type": "application/json"}
 
@@ -107,15 +112,59 @@ def blocks(cr, transcript):
     b += [h("Sujets à reporter")] + [li(s) for s in cr.get("sujets_reportes", [])]
     b += [{"object": "block", "type": "toggle", "toggle": {"rich_text": [{"type": "text", "text": {"content": "Transcription complète"}}],
            "children": [para(transcript[i:i + 1900]) for i in range(0, min(len(transcript), 90_000), 1900)][:95]}}]
+    if cr.get("doutes"):
+        b += [h("À vérifier (doutes de l'IA)")] + [li(d) for d in cr["doutes"]]
     return b[:100]
 
-def notion_page(start, people, cr, transcript):
-    db = env("NOTION_REUNIONS_DB").replace("-", "")
+def text_of(b):
+    t = b.get("type"); v = b.get(t) or {}
+    return "".join(x.get("plain_text", "") for x in v.get("rich_text", [])) if isinstance(v, dict) else ""
+
+def schema_of(db):
     schema = requests.get(f"{NOTION}/databases/{db}", headers=nh(), timeout=30).json()
+    if "properties" not in schema:
+        raise RuntimeError(f"Notion {schema.get('code')}: {schema.get('message')} (la connexion a-t-elle accès à la base ?)")
+    return schema
+
+def date_prop(schema):
+    return next((n for n, p in schema["properties"].items() if p["type"] == "date" and n.lower().startswith("date")), None)
+
+def is_robot(page):
+    t = next((p for p in page["properties"].values() if p["type"] == "title"), {}).get("title", [])
+    return "".join(x.get("plain_text", "") for x in t).startswith("Réunion du ")
+
+def query(db, body):
+    r = requests.post(f"{NOTION}/databases/{db}/query", headers=nh(), json=body, timeout=30)
+    return r.json().get("results", []) if r.status_code < 300 else []
+
+def style_examples(db, schema, start):
+    """Texte des 2 derniers comptes rendus rédigés à la main : sert d'exemple de style à Claude."""
+    dp = date_prop(schema)
+    if not dp: return ""
+    pages = [p for p in query(db, {"filter": {"property": dp, "date": {"before": start.date().isoformat()}},
+                                    "sorts": [{"property": dp, "direction": "descending"}], "page_size": 8}) if not is_robot(p)]
+    out = []
+    for p in pages[:2]:
+        r = requests.get(f"{NOTION}/blocks/{p['id']}/children?page_size=100", headers=nh(), timeout=30).json()
+        txt = "\n".join(t for t in (text_of(b) for b in r.get("results", [])) if t.strip())
+        if txt.strip(): out.append(txt[:2000])
+    return "\n---\n".join(out)
+
+def notion_page(start, people, cr, transcript, schema=None):
+    db = env("NOTION_REUNIONS_DB").replace("-", "")
+    schema = schema or schema_of(db); dp = date_prop(schema)
+    if dp:                                           # page de la réunion déjà créée à la main (modèle) à cette date ?
+        for p in query(db, {"filter": {"property": dp, "date": {"equals": start.date().isoformat()}}}):
+            if not is_robot(p):
+                kids = [{"object": "block", "type": "divider", "divider": {}},
+                        {"object": "block", "type": "heading_1", "heading_1": {"rich_text": [{"type": "text", "text": {"content": "Compte rendu automatique (Craig)"}}]}}] + blocks(cr, transcript)
+                r = requests.patch(f"{NOTION}/blocks/{p['id']}/children", headers=nh(), json={"children": kids[:100]}, timeout=60)
+                if r.status_code >= 300: raise RuntimeError(f"Notion {r.status_code}: {r.text[:300]}")
+                return p["url"]
     props = {}
     for name, p in schema["properties"].items():
         if p["type"] == "title": props[name] = {"title": [{"text": {"content": f"Réunion du {start:%d/%m/%Y}"}}]}
-        elif p["type"] == "date" and "date" not in "".join(props).lower() and name.lower().startswith("date"):
+        elif p["type"] == "date" and name == dp:
             props[name] = {"date": {"start": start.date().isoformat()}}
         elif p["type"] == "rich_text" and "présent" in name.lower():
             props[name] = {"rich_text": [{"text": {"content": ", ".join(people)}}]}
@@ -128,15 +177,16 @@ def mark_done(folder_id, url):
     pass
     drive._svc().files().update(fileId=folder_id, body={"appProperties": {"crok": "1"}}).execute()
 
-def run():
+def run(force=False):
     root = env("CRAIG_FOLDER_ID"); done = 0
+    db = env("NOTION_REUNIONS_DB").replace("-", ""); schema = schema_of(db)   # échoue vite si Notion est inaccessible
     for f in craig_folders(root):
-        if f.get("appProperties", {}).get("crok"): continue
+        if f.get("appProperties", {}).get("crok") and not force: continue
         log("traitement", f["name"])
         res = process(f)
         if not res: continue
         start, people, transcript = res
-        url = notion_page(start, people, summarize(transcript), transcript)
+        url = notion_page(start, people, summarize(transcript, style_examples(db, schema, start)), transcript, schema)
         mark_done(f["id"], url); done += 1; log("OK", url)
     log(done, "réunion(s) traitée(s)")
 
@@ -149,4 +199,4 @@ def cleanup():
             drive._svc().files().update(fileId=f["id"], body={"trashed": True}).execute(); log("corbeille", f["name"])
 
 if __name__ == "__main__":
-    {"run": run, "cleanup": cleanup}[sys.argv[1] if len(sys.argv) > 1 else "run"]()
+    {"run": run, "force": lambda: run(True), "cleanup": cleanup}[sys.argv[1] if len(sys.argv) > 1 else "run"]()
