@@ -8,6 +8,7 @@ est écrit dans le dossier une fois fini (pas de doublon). « python -m src.meet
 corbeille (jamais de suppression définitive) les dossiers traités du mois précédent."""
 import io, os, re, sys, json, subprocess, tempfile, datetime as dt
 import requests
+import numpy as np
 from googleapiclient.http import MediaIoBaseUpload
 from . import drive
 
@@ -62,7 +63,7 @@ def process(folder):
     for f in tracks:
         p = os.path.join(tmp, f["id"] + ".aac")
         open(p, "wb").write(drive.download(f["id"]))
-        w = p   # faster-whisper lit directement l'AAC (pas besoin de ffmpeg)
+        w = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", p, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"], check=True, capture_output=True).stdout, dtype=np.float32)   # audio décodé ici (évite le bug faster-whisper/av)
         pass
         who = pseudo(f["name"]); log("transcription", who)
         lines += [(t, who, txt) for t, txt in transcribe(w)]
