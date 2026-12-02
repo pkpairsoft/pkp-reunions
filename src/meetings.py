@@ -22,7 +22,7 @@ def ls(parent, extra=""):
     out, tok = [], None
     while True:
         r = drive._svc().files().list(q=f"'{parent}' in parents and trashed=false {extra}",
-            fields="nextPageToken, files(id,name,mimeType,createdTime)", pageSize=200, pageToken=tok).execute()
+            fields="nextPageToken, files(id,name,mimeType,createdTime,appProperties)", pageSize=200, pageToken=tok).execute()
         out += r["files"]; tok = r.get("nextPageToken")
         if not tok: return out
 
@@ -125,13 +125,13 @@ def notion_page(start, people, cr, transcript):
     return r.json()["url"]
 
 def mark_done(folder_id, url):
-    media = MediaIoBaseUpload(io.BytesIO(url.encode()), mimetype="text/plain")
-    drive._svc().files().create(body={"name": MARK, "parents": [folder_id]}, media_body=media).execute()
+    pass
+    drive._svc().files().update(fileId=folder_id, body={"appProperties": {"crok": "1"}}).execute()
 
 def run():
     root = env("CRAIG_FOLDER_ID"); done = 0
     for f in craig_folders(root):
-        if any(x["name"] == MARK for x in ls(f["id"])): continue
+        if f.get("appProperties", {}).get("crok"): continue
         log("traitement", f["name"])
         res = process(f)
         if not res: continue
@@ -145,7 +145,7 @@ def cleanup():
     root = env("CRAIG_FOLDER_ID"); first = dt.date.today().replace(day=1)
     for f in craig_folders(root):
         d = dt.datetime.fromisoformat(f["createdTime"].replace("Z", "")).date()
-        if d < first and any(x["name"] == MARK for x in ls(f["id"])):
+        if d < first and f.get("appProperties", {}).get("crok"):
             drive._svc().files().update(fileId=f["id"], body={"trashed": True}).execute(); log("corbeille", f["name"])
 
 if __name__ == "__main__":
