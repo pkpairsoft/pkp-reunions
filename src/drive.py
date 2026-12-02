@@ -8,7 +8,14 @@ _SVC = []
 
 def _svc():
     if not _SVC:
-        info = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
+        raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").lstrip("\ufeff").strip()
+        if not raw.startswith("{"):
+            import base64
+            try: raw = base64.b64decode(raw).decode("utf-8").strip()
+            except Exception: pass
+        if not raw.startswith("{"):
+            raise SystemExit("Secret GOOGLE_SERVICE_ACCOUNT_JSON illisible : longueur=%d, premier caractere alphanumerique=%s. Il doit contenir tout le fichier .json (de { a })." % (len(raw), raw[:1].isalnum()))
+        info = json.loads(raw)
         _SVC.append(build("drive", "v3", credentials=Credentials.from_service_account_info(info, scopes=SCOPES), cache_discovery=False))
     return _SVC[0]
 
