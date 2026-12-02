@@ -1,7 +1,7 @@
 name: pkp-reunions
 on:
   schedule:
-    - cron: "0 2 * * *"     # chaque nuit (UTC) : traite tout enregistrement Craig pas encore transcrit (sinon, quelques secondes)
+    - cron: "30 6 * * 3"   # chaque mercredi à 06h30 UTC (7h30 l'hiver, 8h30 l'été, heure de Paris) : traite la réunion de la veille
     - cron: "0 6 2 * *"     # le 2 du mois : corbeille des enregistrements du mois précédent déjà traités
   workflow_dispatch:
     inputs:
