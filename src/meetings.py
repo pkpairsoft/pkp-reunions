@@ -100,7 +100,7 @@ Pas de texte hors JSON."""
 def summarize(transcript, style=""):
     import anthropic
     c = anthropic.Anthropic(); model = env("CLAUDE_MODEL", "claude-sonnet-5-5")
-    def ask(p, txt, n=4000):
+    def ask(p, txt, n=16000):
         for m in dict.fromkeys([model, env("CLAUDE_MODEL_SECOURS", "claude-opus-5-5")]):
             for essai in (1, 2):
                 try:
@@ -113,7 +113,7 @@ def summarize(transcript, style=""):
         raise RuntimeError("Claude n'a renvoyé aucun texte (voir les lignes ci-dessus)")
     if len(transcript) > 200_000:                   # très longue réunion : résumés partiels d'abord
         parts = [transcript[i:i + 100_000] for i in range(0, len(transcript), 100_000)]
-        transcript = "\n\n".join(ask("Résume fidèlement cette partie de réunion (décisions, actions avec responsable, sujets) en gardant les pseudos :", p, 3000) for p in parts)
+        transcript = "\n\n".join(ask("Résume fidèlement cette partie de réunion (décisions, actions avec responsable, sujets) en gardant les pseudos :", p, 12000) for p in parts)
     raw = ask(PROMPT + (("\n\nExemples du style des comptes rendus précédents (à imiter pour la forme, le contenu est différent) :\n" + style) if style else ""), transcript)
     m = re.search(r"\{.*\}", raw, re.S)
     return json.loads(m.group(0)) if m else {"resume": raw, "decisions": [], "actions": [], "sujets_reportes": [], "doutes": []}
