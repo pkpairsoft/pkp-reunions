@@ -60,6 +60,10 @@ def process(folder):
         elif data_name.lower().endswith((".aac", ".flac", ".ogg")):
             tracks.append(f)
     if not tracks: log("aucune piste dans", folder["name"]); return None
+    old = next((x for x in ls(folder["id"]) if x["name"] == "transcription.txt"), None)
+    if old:
+        log("transcription déjà faite, réutilisée")
+        return start or dt.datetime.fromisoformat(folder["createdTime"].replace("Z", "")), sorted({pseudo(t["name"]) for t in tracks}), drive.download(old["id"]).decode("utf-8")
     for f in tracks:
         p = os.path.join(tmp, f["id"] + ".aac")
         open(p, "wb").write(drive.download(f["id"]))
@@ -75,6 +79,12 @@ def process(folder):
             merged[-1][2] += " " + txt; merged[-1][3] = t
         else: merged.append([t, who, txt, t])
     transcript = "\n".join(f"[{int(t//3600)}:{int(t%3600//60):02d}] {w}: {x}" for t, w, x, _ in merged)
+    try:
+        media = MediaIoBaseUpload(io.BytesIO(transcript.encode("utf-8")), mimetype="text/plain")
+        drive._svc().files().create(body={"name": "transcription.txt", "parents": [folder["id"]]}, media_body=media, fields="id").execute()
+        log("transcription sauvegardée dans le dossier Drive")
+    except Exception as e:
+        log("sauvegarde de la transcription impossible :", repr(e)[:200])
     return start or dt.datetime.fromisoformat(folder["createdTime"].replace("Z", "")), sorted({pseudo(f["name"]) for f in tracks}), transcript
 
 PROMPT = """Voici la transcription automatique (Whisper, donc avec des erreurs possibles) d'une réunion de l'association d'airsoft PKP sur Discord. Les pseudos sont ceux de Discord.
@@ -91,8 +101,16 @@ def summarize(transcript, style=""):
     import anthropic
     c = anthropic.Anthropic(); model = env("CLAUDE_MODEL", "claude-sonnet-5-5")
     def ask(p, txt, n=4000):
-        r = c.messages.create(model=model, max_tokens=n, messages=[{"role": "user", "content": p + "\n\n" + txt}])
-        return next(b.text for b in r.content if getattr(b, "type", "") == "text")
+        for m in dict.fromkeys([model, env("CLAUDE_MODEL_SECOURS", "claude-opus-5-5")]):
+            for essai in (1, 2):
+                try:
+                    r = c.messages.create(model=m, max_tokens=n, messages=[{"role": "user", "content": p + "\n\n" + txt}])
+                except Exception as e:
+                    log("API Claude", m, "essai", essai, "erreur :", repr(e)[:300]); continue
+                txts = [b.text for b in r.content if getattr(b, "type", "") == "text" and b.text.strip()]
+                if txts: return txts[0]
+                log("réponse Claude sans texte", m, "essai", essai, "stop_reason =", r.stop_reason, "types =", [getattr(b, "type", "?") for b in r.content])
+        raise RuntimeError("Claude n'a renvoyé aucun texte (voir les lignes ci-dessus)")
     if len(transcript) > 200_000:                   # très longue réunion : résumés partiels d'abord
         parts = [transcript[i:i + 100_000] for i in range(0, len(transcript), 100_000)]
         transcript = "\n\n".join(ask("Résume fidèlement cette partie de réunion (décisions, actions avec responsable, sujets) en gardant les pseudos :", p, 3000) for p in parts)
