@@ -168,15 +168,31 @@ def style_examples(db, schema, start):
         if txt.strip(): out.append(txt[:2000])
     return "\n---\n".join(out)
 
+def _anchor(page_id):
+    """Où écrire dans la page du jour : juste après le texte d'attente du modèle sous « Compte rendu (rempli automatiquement… ».
+    Renvoie (id du bloc après lequel insérer, id du texte d'attente à supprimer ou None) ; (None, None) si le titre n'est pas trouvé."""
+    res = requests.get(f"{NOTION}/blocks/{page_id}/children?page_size=100", headers=nh(), timeout=30).json().get("results", [])
+    for i, b in enumerate(res):
+        if text_of(b).startswith("Compte rendu"):
+            nxt = res[i + 1] if i + 1 < len(res) else None
+            if nxt and "apparaîtront ici" in text_of(nxt): return nxt["id"], nxt["id"]
+            return b["id"], None
+    return None, None
+
 def notion_page(start, people, cr, transcript, schema=None):
     db = env("NOTION_REUNIONS_DB").replace("-", "")
     schema = schema or schema_of(db); dp = date_prop(schema)
     if dp:                                           # page de la réunion déjà créée à la main (modèle) à cette date ?
         for p in query(db, {"filter": {"property": dp, "date": {"equals": start.date().isoformat()}}}):
             if not is_robot(p):
-                kids = [{"object": "block", "type": "divider", "divider": {}},
-                        {"object": "block", "type": "heading_1", "heading_1": {"rich_text": [{"type": "text", "text": {"content": "Compte rendu automatique (Craig)"}}]}}] + blocks(cr, transcript)
-                r = requests.patch(f"{NOTION}/blocks/{p['id']}/children", headers=nh(), json={"children": kids[:100]}, timeout=60)
+                aid, ph = _anchor(p["id"])
+                if aid:  # on complète le compte rendu à sa place dans la page du jour
+                    r = requests.patch(f"{NOTION}/blocks/{p['id']}/children", headers=nh(), json={"children": blocks(cr, transcript)[:100], "after": aid}, timeout=60)
+                    if r.status_code < 300 and ph: requests.delete(f"{NOTION}/blocks/{ph}", headers=nh(), timeout=30)
+                else:  # titre introuvable : ancien comportement, ajout en bas de page
+                    kids = [{"object": "block", "type": "divider", "divider": {}},
+                            {"object": "block", "type": "heading_1", "heading_1": {"rich_text": [{"type": "text", "text": {"content": "Compte rendu automatique (Craig)"}}]}}] + blocks(cr, transcript)
+                    r = requests.patch(f"{NOTION}/blocks/{p['id']}/children", headers=nh(), json={"children": kids[:100]}, timeout=60)
                 if r.status_code >= 300: raise RuntimeError(f"Notion {r.status_code}: {r.text[:300]}")
                 return p["url"]
     props = {}
