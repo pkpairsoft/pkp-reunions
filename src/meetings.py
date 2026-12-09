@@ -1,6 +1,6 @@
-"""Réunions Discord (Craig) → transcription Whisper gratuite → compte rendu Claude → page Notion.
+"""Réunions Discord (Opérateur Bravo) → transcription Whisper gratuite → compte rendu Claude → page Notion.
 
-Craig dépose chaque enregistrement dans un sous-dossier « craig-… » du dossier Drive CRAIG_FOLDER_ID.
+Opérateur Bravo dépose chaque enregistrement dans un sous-dossier « reunion-… » du dossier Drive REUNIONS_FOLDER_ID.
 Pour chaque dossier pas encore traité : une piste .aac par participant, transcrite séparément
 (le pseudo = le nom de la piste), fusionnée dans l'ordre chronologique, résumée par Claude,
 puis une page est créée dans la base Notion « Réunions ». Un fichier marqueur « compte-rendu-ok.txt »
@@ -26,8 +26,8 @@ def ls(parent, extra=""):
         out += r["files"]; tok = r.get("nextPageToken")
         if not tok: return out
 
-def craig_folders(root):
-    return [f for f in ls(root, "and mimeType='application/vnd.google-apps.folder'") if f["name"].lower().startswith("craig")]
+def reunion_folders(root):
+    return [f for f in ls(root, "and mimeType='application/vnd.google-apps.folder'") if f["name"].lower().startswith("reunion")]
 
 def parse_info(txt):
     m = re.search(r"Start time:\s*(.+)", txt)
@@ -191,7 +191,7 @@ def notion_page(start, people, cr, transcript, schema=None):
                     if r.status_code < 300 and ph: requests.delete(f"{NOTION}/blocks/{ph}", headers=nh(), timeout=30)
                 else:  # titre introuvable : ancien comportement, ajout en bas de page
                     kids = [{"object": "block", "type": "divider", "divider": {}},
-                            {"object": "block", "type": "heading_1", "heading_1": {"rich_text": [{"type": "text", "text": {"content": "Compte rendu automatique (Craig)"}}]}}] + blocks(cr, transcript)
+                            {"object": "block", "type": "heading_1", "heading_1": {"rich_text": [{"type": "text", "text": {"content": "Compte rendu automatique"}}]}}] + blocks(cr, transcript)
                     r = requests.patch(f"{NOTION}/blocks/{p['id']}/children", headers=nh(), json={"children": kids[:100]}, timeout=60)
                 if r.status_code >= 300: raise RuntimeError(f"Notion {r.status_code}: {r.text[:300]}")
                 return p["url"]
@@ -212,9 +212,9 @@ def mark_done(folder_id, url):
     drive._svc().files().update(fileId=folder_id, body={"appProperties": {"crok": "1"}}).execute()
 
 def run(force=False):
-    root = env("CRAIG_FOLDER_ID"); done = 0
+    root = env("REUNIONS_FOLDER_ID"); done = 0
     db = env("NOTION_REUNIONS_DB").replace("-", ""); schema = schema_of(db)   # échoue vite si Notion est inaccessible
-    for f in craig_folders(root):
+    for f in reunion_folders(root):
         if f.get("appProperties", {}).get("crok") and not force: continue
         log("traitement", f["name"])
         res = process(f)
@@ -226,8 +226,8 @@ def run(force=False):
 
 def cleanup():
     """Corbeille (récupérable 30 jours) des dossiers DÉJÀ traités datant d'un mois précédent."""
-    root = env("CRAIG_FOLDER_ID"); first = dt.date.today().replace(day=1)
-    for f in craig_folders(root):
+    root = env("REUNIONS_FOLDER_ID"); first = dt.date.today().replace(day=1)
+    for f in reunion_folders(root):
         d = dt.datetime.fromisoformat(f["createdTime"].replace("Z", "")).date()
         if d < first and f.get("appProperties", {}).get("crok"):
             drive._svc().files().update(fileId=f["id"], body={"trashed": True}).execute(); log("corbeille", f["name"])
