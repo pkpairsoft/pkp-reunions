@@ -1,7 +1,9 @@
 name: pkp-reunions
 on:
   schedule:
-    - cron: "30 6 * * 3"   # chaque mercredi à 06h30 UTC (7h30 l'hiver, 8h30 l'été, heure de Paris) : traite la réunion de la veille
+    - cron: "30 6 * * *"    # 3 passages par jour (7h30, 12h30, 18h30 l'hiver) : ne fait rien si aucune réunion à traiter
+    - cron: "30 11 * * *"
+    - cron: "30 17 * * *"
     - cron: "0 6 2 * *"     # le 2 du mois : corbeille des enregistrements du mois précédent déjà traités
   workflow_dispatch:
     inputs:
@@ -32,3 +34,4 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_REUNIONS_DB: ${{ secrets.NOTION_REUNIONS_DB }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DISCORD_COMPTE_RENDU_WEBHOOK: ${{ secrets.DISCORD_COMPTE_RENDU_WEBHOOK }}
