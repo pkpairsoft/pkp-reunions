@@ -6,7 +6,7 @@ Pour chaque dossier pas encore traité : une piste .aac par participant, transcr
 puis une page est créée dans la base Notion « Réunions ». Un fichier marqueur « compte-rendu-ok.txt »
 est écrit dans le dossier une fois fini (pas de doublon). « python -m src.meetings cleanup » met à la
 corbeille (jamais de suppression définitive) les dossiers traités du mois précédent."""
-import io, os, re, sys, json, subprocess, tempfile, datetime as dt
+import time, io, os, re, sys, json, subprocess, tempfile, datetime as dt
 import requests
 import numpy as np
 from googleapiclient.http import MediaIoBaseUpload
@@ -211,6 +211,35 @@ def mark_done(folder_id, url):
     pass
     drive._svc().files().update(fileId=folder_id, body={"appProperties": {"crok": "1"}}).execute()
 
+def discord_post(cr, start, url):
+    """Envoie le compte rendu dans le canal Discord « compte rendu » (webhook), découpé en messages de 1900 caractères max. Jamais bloquant."""
+    hook = env("DISCORD_COMPTE_RENDU_WEBHOOK")
+    if not hook:
+        log("pas de webhook Discord configuré, envoi ignoré"); return
+    try:
+        L = [f"Hey les gars, voilà le compte rendu de la réunion du {start.strftime('%d/%m/%Y')} 👇", "", "**Résumé**", str(cr.get("resume", "")).strip()]
+        def section(titre, items):
+            if items: L.extend(["", f"**{titre}**"] + ["• " + i for i in items if i.strip()])
+        section("Décisions", [str(d) for d in cr.get("decisions", [])])
+        section("Actions", [f"{a.get('qui', '?')} — {a.get('quoi', '')}" + (f" ({a['quand']})" if a.get("quand") else "") if isinstance(a, dict) else str(a) for a in cr.get("actions", [])])
+        section("Sujets à reporter", [str(s) for s in cr.get("sujets_reportes", [])])
+        if url: L.extend(["", f"Page complète (avec la transcription) : <{url}>"])
+        chunks, cur = [], ""
+        for line in "\n".join(L).split("\n"):
+            while len(line) > 1900: line, rest = line[:1900], line[1900:]; chunks.append(line); line = rest
+            if len(cur) + len(line) + 1 > 1900:
+                if cur.strip(): chunks.append(cur)
+                cur = ""
+            cur += line + "\n"
+        if cur.strip(): chunks.append(cur)
+        for c in chunks:
+            r = requests.post(hook, json={"content": c.strip(), "allowed_mentions": {"parse": []}}, timeout=30)
+            if r.status_code >= 300: log("Discord erreur", r.status_code); break
+            time.sleep(1)
+        log("compte rendu envoyé sur Discord en", len(chunks), "message(s)")
+    except Exception as e:
+        log("Discord : échec (sans conséquence pour Notion)", repr(e)[:200])
+
 def run(force=False):
     root = env("REUNIONS_FOLDER_ID"); done = 0
     db = env("NOTION_REUNIONS_DB").replace("-", ""); schema = schema_of(db)   # échoue vite si Notion est inaccessible
@@ -220,7 +249,9 @@ def run(force=False):
         res = process(f)
         if not res: continue
         start, people, transcript = res
-        url = notion_page(start, people, summarize(transcript, style_examples(db, schema, start)), transcript, schema)
+        cr = summarize(transcript, style_examples(db, schema, start))
+        url = notion_page(start, people, cr, transcript, schema)
+        discord_post(cr, start, url)
         mark_done(f["id"], url); done += 1; log("OK", url)
     log(done, "réunion(s) traitée(s)")
 
