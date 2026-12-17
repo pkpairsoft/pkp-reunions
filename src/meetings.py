@@ -240,6 +240,30 @@ def discord_post(cr, start, url):
     except Exception as e:
         log("Discord : échec (sans conséquence pour Notion)", repr(e)[:200])
 
+def discord_depuis_notion(d):
+    """Test / rattrapage : renvoie sur Discord le compte rendu déjà écrit dans Notion pour la réunion du jour d (AAAA-MM-JJ), sans rien retraiter."""
+    db = env("NOTION_REUNIONS_DB").replace("-", ""); schema = schema_of(db); dp = date_prop(schema)
+    for p in query(db, {"filter": {"property": dp, "date": {"equals": d}}}):
+        if is_robot(p): continue
+        kids, cur = [], None
+        while True:
+            u = f"{NOTION}/blocks/{p['id']}/children?page_size=100" + (f"&start_cursor={cur}" if cur else "")
+            r = requests.get(u, headers=nh(), timeout=30).json(); kids += r.get("results", [])
+            cur = r.get("next_cursor")
+            if not r.get("has_more"): break
+        cr, sec = {"resume": "", "decisions": [], "actions": [], "sujets_reportes": []}, None
+        cles = {"Résumé": "resume", "Décisions": "decisions", "Actions": "actions", "Sujets à reporter": "sujets_reportes"}
+        for b in kids:
+            typ = b.get("type"); x = text_of(b).strip()
+            if typ == "heading_2": sec = cles.get(x); continue
+            if typ == "toggle": sec = None; continue
+            if not x or not sec: continue
+            if sec == "resume": cr["resume"] += x + "\n"
+            elif typ == "bulleted_list_item": cr[sec].append(x)
+        if cr["resume"].strip():
+            discord_post(cr, dt.datetime.fromisoformat(d), p.get("url")); return
+    log("aucune page avec compte rendu pour", d)
+
 def run(force=False):
     root = env("REUNIONS_FOLDER_ID"); done = 0
     db = env("NOTION_REUNIONS_DB").replace("-", ""); schema = schema_of(db)   # échoue vite si Notion est inaccessible
@@ -264,4 +288,6 @@ def cleanup():
             drive._svc().files().update(fileId=f["id"], body={"trashed": True}).execute(); log("corbeille", f["name"])
 
 if __name__ == "__main__":
-    {"run": run, "force": lambda: run(True), "cleanup": cleanup}[sys.argv[1] if len(sys.argv) > 1 else "run"]()
+    a = (sys.argv[1] if len(sys.argv) > 1 else "run").split()
+    if a[0] == "discord": discord_depuis_notion(a[1])
+    else: {"run": run, "force": lambda: run(True), "cleanup": cleanup}[a[0]]()
